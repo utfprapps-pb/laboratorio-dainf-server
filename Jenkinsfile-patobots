@@ -26,13 +26,12 @@ pipeline {
         UTFPR_FRONT_URL="https://patobots-labs.app.pb.utfpr.edu.br/#"
 
 
-        MINIO_CRED = credentials('dainf_labs_minio_id')
-        MINIO_ENDPOINT="https://minio.app.pb.utfpr.edu.br"
-        MINIO_PORT=443
-        MINIO_ACCESS_KEY="${MINIO_CRED_USR}"
-        MINIO_SECRET_KEY="${MINIO_CRED_PSW}"
-        MINIO_SECURE=true
-        MINIO_BUCKET_NAME="patobots-labs"
+        // Usuario proprio no RustFS (Username with password no Jenkins), so com acesso ao bucket.
+        RUSTFS_CRED = credentials('patobots-labs-rustfs-id')
+        RUSTFS_URL="http://rustfs:9000"
+        RUSTFS_BUCKET="patobots-labs"
+        RUSTFS_ACCESS_KEY="${RUSTFS_CRED_USR}"
+        RUSTFS_SECRET_KEY="${RUSTFS_CRED_PSW}"
     }
 
     stages {   
