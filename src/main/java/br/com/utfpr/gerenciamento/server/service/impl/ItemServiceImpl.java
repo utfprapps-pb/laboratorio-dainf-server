@@ -1,9 +1,5 @@
 package br.com.utfpr.gerenciamento.server.service.impl;
 
-import br.com.utfpr.gerenciamento.server.minio.config.MinioConfig;
-import br.com.utfpr.gerenciamento.server.minio.payload.FileResponse;
-import br.com.utfpr.gerenciamento.server.minio.service.MinioService;
-import br.com.utfpr.gerenciamento.server.minio.util.FileTypeUtils;
 import br.com.utfpr.gerenciamento.server.model.Email;
 import br.com.utfpr.gerenciamento.server.model.Item;
 import br.com.utfpr.gerenciamento.server.model.ItemImage;
@@ -12,6 +8,10 @@ import br.com.utfpr.gerenciamento.server.repository.ItemRepository;
 import br.com.utfpr.gerenciamento.server.service.EmailService;
 import br.com.utfpr.gerenciamento.server.service.ItemService;
 import br.com.utfpr.gerenciamento.server.service.RelatorioService;
+import br.com.utfpr.gerenciamento.server.storage.ImageTypes;
+import br.com.utfpr.gerenciamento.server.storage.StorageException;
+import br.com.utfpr.gerenciamento.server.storage.StorageService;
+import lombok.extern.slf4j.Slf4j;
 import net.sf.jasperreports.engine.JasperExportManager;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.stereotype.Service;
@@ -25,22 +25,21 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 
+@Slf4j
 @Service
 public class ItemServiceImpl extends CrudServiceImpl<Item, Long> implements ItemService {
     private final ItemRepository itemRepository;
     private final EmailService emailService;
     private final RelatorioService relatorioService;
-    private final MinioService minioService;
-    private final MinioConfig minioConfig;
+    private final StorageService storageService;
     private final ItemImageRepository itemImageRepository;
 
     public ItemServiceImpl(ItemRepository itemRepository, EmailService emailService, RelatorioService relatorioService,
-                           MinioService minioService, MinioConfig minioConfig, ItemImageRepository itemImageRepository) {
+                           StorageService storageService, ItemImageRepository itemImageRepository) {
         this.itemRepository = itemRepository;
         this.emailService = emailService;
         this.relatorioService = relatorioService;
-        this.minioService = minioService;
-        this.minioConfig = minioConfig;
+        this.storageService = storageService;
         this.itemImageRepository = itemImageRepository;
     }
 
@@ -115,16 +114,22 @@ public class ItemServiceImpl extends CrudServiceImpl<Item, Long> implements Item
         var anexos = files.getFiles("anexos[]");
         List<ItemImage> list = new ArrayList<>();
         for (MultipartFile anexo : anexos) {
-            String fileType = FileTypeUtils.getFileType(anexo);
-            if (fileType != null) {
-                FileResponse fileResponse = minioService.putObject(anexo, minioConfig.getBucketName(), fileType);
-                ItemImage image = new ItemImage();
-                image.setContentType(fileResponse.getContentType());
-                image.setNameImage(fileResponse.getFilename());
-                image.setItem(item);
-                list.add(image);
-
+            String contentType = detectImageType(anexo);
+            if (contentType == null) {
+                log.warn("Arquivo '{}' ignorado: não é uma imagem aceita.", anexo.getOriginalFilename());
+                continue;
             }
+            String objectName = ImageTypes.newObjectName(contentType);
+            try (InputStream content = anexo.getInputStream()) {
+                storageService.put(objectName, content, anexo.getSize(), contentType);
+            } catch (IOException e) {
+                throw new StorageException("Falha ao ler o arquivo enviado.", e);
+            }
+            ItemImage image = new ItemImage();
+            image.setContentType(contentType);
+            image.setNameImage(objectName);
+            image.setItem(item);
+            list.add(image);
         }
         item.getImageItem().addAll(list);
         this.save(item);
@@ -139,17 +144,26 @@ public class ItemServiceImpl extends CrudServiceImpl<Item, Long> implements Item
     @Override
     @Transactional
     public void deleteImage(ItemImage image, Long idItem) {
-        File file = new File(image.getContentType() + File.separator + image.getNameImage());
-        if (file.exists()) {
-            file.delete();
-        }
+        // Usa o registro do banco, não o nome enviado pelo cliente.
+        ItemImage stored = itemImageRepository.findById(image.getId())
+                .filter(i -> i.getItem() != null && idItem.equals(i.getItem().getId()))
+                .orElseThrow(() -> new IllegalArgumentException("Imagem não pertence ao item."));
         // Only remove the file if the image is associated to one item.
-        if (itemImageRepository.findItemImageByNameImage(image.getNameImage()).size() == 1) {
-            minioService.removeObject(minioConfig.getBucketName(), image.getNameImage());
+        if (itemImageRepository.findItemImageByNameImage(stored.getNameImage()).size() == 1) {
+            storageService.delete(stored.getNameImage());
         }
         Item i = this.findOne(idItem);
         i.getImageItem().removeIf(itemImage -> itemImage.getId().equals(image.getId()));
         this.save(i);
+    }
+
+    private static String detectImageType(MultipartFile file) {
+        try (InputStream content = file.getInputStream()) {
+            return ImageTypes.detect(content);
+        } catch (IOException e) {
+            log.warn("Não foi possível ler '{}': {}", file.getOriginalFilename(), e.getMessage());
+            return null;
+        }
     }
 
     @Override
